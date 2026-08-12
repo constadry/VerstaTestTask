@@ -23,7 +23,7 @@ services:
     restart: unless-stopped
 
   postgres:
-    image: ${POSTGRES_IMAGE:-postgres:17.10-alpine3.24}
+    image: ${POSTGRES_IMAGE:-postgres:16}
     environment:
       POSTGRES_DB: delivery_orders
       POSTGRES_USER: delivery_orders

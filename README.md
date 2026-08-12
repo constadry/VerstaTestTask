@@ -1,23 +1,75 @@
 # Delivery Orders
 
-> **Статус:** идёт реализация. Core-сценарии создания, списка, карточки, серверной/клиентской валидации, demo seed, PostgreSQL migrations и outbox foundation уже добавлены. Полноценная Docker/Kafka smoke-проверка ещё не закрыта как Definition of Done.
+Веб-приложение для приёмки заказов на доставку: пользователь создаёт заказ, видит его в списке и открывает карточку только для чтения.
 
-Это более зрелая, но не искусственно усложнённая версия [тестового задания Versta](https://versta.io/hr/testfordevjun): веб-приложение для приёмки заказов на доставку.
+## Быстрый запуск
 
-## Что должно уметь приложение
+Основной способ запуска:
 
-- Создавать заказ с обязательными полями: город и адрес отправителя, город и адрес получателя, вес груза и дата забора.
-- Присваивать заказу автоматически сгенерированный номер.
-- Показывать список всех заказов.
-- Открывать выбранный заказ в режиме чтения.
+~~~powershell
+docker compose up --build
+~~~
 
-Исходное задание требует ASP.NET 9, React.JS (предпочтительно), Entity Framework и любую БД. Docker, PostgreSQL, минимальная интеграция с Kafka, тесты и CI добавлены намеренно как признаки аккуратного mid-level решения, а не выдаются за требования задания.
+На Windows ту же команду можно запускать из WSL:
 
-> ASP.NET 9 сохранён именно потому, что так сформулировано тестовое. На дату подготовки спецификации эта версия уже вышла из поддержки Microsoft; для реального нового production-проекта стоило бы согласовать переход на поддерживаемый LTS, но нельзя молча менять стек тестового.
+~~~powershell
+wsl -e bash -lc "cd /mnt/d/projects/VerstaTestTask && docker compose up --build"
+~~~
 
-## Архитектурное решение
+После старта:
 
-Будет один Git-репозиторий, одна .NET solution и **одно поставляемое веб-приложение**. В production оно запускается одним контейнером ASP.NET Core; React собирается на этапе build и раздаётся тем же приложением как статические файлы.
+- приложение: http://localhost:5080;
+- Kafka UI: http://localhost:8081;
+- OpenAPI в Development/Demo: http://localhost:5080/swagger;
+- PostgreSQL для host-tools: localhost:55432.
+
+Compose использует PostgreSQL 16. Если раньше этот проект запускался с другой major-версией PostgreSQL и контейнер падает с ошибкой несовместимого data directory, удалите старый volume:
+
+~~~powershell
+docker compose down
+docker volume rm verstatesttask_postgres_data
+docker compose up --build
+~~~
+
+Первый запуск чистого Demo-окружения создаёт три demo-заказа, чтобы список и карточки были сразу видны.
+
+## Возможности
+
+- Создание заказа с обязательными полями: город и адрес отправителя, город и адрес получателя, вес груза и дата забора.
+- Автоматическая генерация номера заказа.
+- Список заказов от новых к старым.
+- Read-only карточка заказа.
+- Серверная и клиентская валидация.
+- PostgreSQL persistence через EF Core migrations.
+- Transactional outbox и публикация `OrderCreatedV1` в Kafka.
+
+## Локальные проверки
+
+Backend:
+
+~~~powershell
+dotnet test DeliveryOrders.sln
+~~~
+
+Frontend:
+
+~~~powershell
+cd src/DeliveryOrders.Web/ClientApp
+npm test
+npm run build
+~~~
+
+Docker smoke-сценарий:
+
+~~~powershell
+wsl -e bash -lc "cd /mnt/d/projects/VerstaTestTask && bash scripts/smoke-compose-core.sh"
+~~~
+
+Smoke-скрипт проверяет demo-заказы, создание заказа, карточку, SPA fallback и Kafka-сообщение `OrderCreatedV1` без адресов.
+
+## Архитектура
+
+Проект собран как модульный монолит: один репозиторий, одна .NET solution и одно поставляемое web-приложение. ASP.NET Core обслуживает API и раздаёт собранный React frontend как статические файлы.
 
 ~~~text
 src/
@@ -40,68 +92,8 @@ Repository и Unit of Work сами по себе не «плохие» патт
 
 Поэтому use case живёт рядом с feature Orders: endpoint/handler координирует сценарий, domain содержит правила, а EF Core выполняет persistence. Это не запрет на репозитории: доменный, узкий repository допустим, если появится реальная граница — сложный aggregate, независимый источник данных или инфраструктура, которую действительно нужно заменить. Создавать generic repository или service только ради обёртки над DbContext не нужно.
 
-### Почему React.JS, а не ReactJS.NET
-
-Формулировка задания — именно **React.JS**, а не библиотека ReactJS.NET / React.NET. Поэтому выбран обычный современный React с TypeScript и Vite.
-
-ReactJS.NET был рассмотрен и отклонён: приложение не требует server-side rendering, а пакет и его ASP.NET Core-интеграция существенно устарели относительно ASP.NET 9. Добавлять legacy-слой ради названия было бы хуже, чем выполнить указанное в задании требование React.JS напрямую.
-
 ### Почему Kafka остаётся маленькой
 
 После создания заказа приложение в той же транзакции сохранит событие в outbox. Фоновый worker отправит событие OrderCreatedV1 в Kafka. Это демонстрирует реальный надёжный паттерн: запись заказа не теряется, если брокер временно недоступен.
 
 Отдельный сервис-потребитель специально не создаётся. Для демонстрации сообщения можно посмотреть в Kafka UI. Так Kafka показывает полезный интеграционный контракт, но не превращает маленькое тестовое в набор фиктивных микросервисов.
-
-### Почему разработка идёт через тесты
-
-Разработка строится по outside-in TDD: независимый агент сначала пишет black-box contract tests по спецификации и подтверждает, что они красные. Затем реализатор пишет минимальный код до зелёного прогона и рефакторит без ослабления тестов.
-
-Контрактные, интеграционные и UI acceptance-тесты принадлежат не реализатору. После их принятия менять их можно только через формальный запрос с привязкой к требованию, который подтверждает тестовый автор или reviewer. Отдельный adversarial reviewer проверяет граничные случаи и mutation report — так одна модель не может незаметно подстроить тесты под свой код.
-
-Полное описание контрактов, границ и критериев приёмки — в [docs/SPEC.md](docs/SPEC.md). Визуальное направление и зафиксированные решения по UI — в [docs/UI-BRIEF.md](docs/UI-BRIEF.md). Процесс TDD и карточки ролей — в [docs/TDD-PROTOCOL.md](docs/TDD-PROTOCOL.md).
-
-## Запуск и проверка
-
-Локальные проверки без Docker:
-
-~~~powershell
-dotnet test DeliveryOrders.sln
-cd src/DeliveryOrders.Web/ClientApp
-npm test
-npm run build
-~~~
-
-Compose-конфигурация подготовлена для одного web-контейнера, PostgreSQL, Kafka и Kafka UI:
-
-~~~powershell
-docker compose up --build
-~~~
-
-Планируемые адреса:
-
-- приложение: http://localhost:5080;
-- Kafka UI: http://localhost:8081;
-- OpenAPI в development-режиме: http://localhost:5080/swagger.
-- PostgreSQL для host-tools при необходимости: localhost:55432.
-
-Первый запуск чистого Compose demo-окружения создаст три demo-заказа, чтобы список и карточки были сразу видны. Seed действует только при ASPNETCORE_ENVIRONMENT=Demo и Seed__DemoOrders=true, не создаёт Kafka-события и обязан быть выключен в production и automated tests.
-
-На Windows Docker-зависимый smoke запускать через WSL одной командой/скриптом, чтобы `docker compose up`, проверки и `docker compose down` жили в одном shell-сеансе:
-
-~~~powershell
-wsl -e bash -lc "cd /mnt/d/projects/VerstaTestTask && bash scripts/smoke-compose-core.sh"
-~~~
-
-Текущий smoke-скрипт уже проверяет demo-заказы, создание заказа, карточку, SPA fallback и Kafka-сообщение `OrderCreatedV1` без адресов. Если в WSL нет нужных base images (`mcr.microsoft.com/dotnet/*`, `node:*`, `apache/kafka:*`), прогон упрётся в registry/pull до старта приложения; это инфраструктурный блокер, а не сигнал использовать PowerShell Docker daemon.
-
-## Границы первого релиза
-
-Не входят в scope: авторизация, редактирование и удаление заказов, статусы доставки, расчёт тарифа, карты, платёжный сценарий, поиск, фильтры, тёмная тема, отдельные микросервисы и искусственные DDD/CQRS-слои.
-
-## Как работать с этой спецификацией
-
-1. Прочитать [AGENTS.md](AGENTS.md), [docs/SPEC.md](docs/SPEC.md) и [docs/TDD-PROTOCOL.md](docs/TDD-PROTOCOL.md).
-2. Сначала создать и доказать красный прогон независимого контрактного теста, затем писать соответствующий production-код.
-3. Не менять принятый контрактный тест без Test Change Request и согласования независимой роли.
-4. Не менять архитектурные решения без причины, отражённой в README.
-5. Прогнать автоматические, mutation и ручные проверки из раздела Definition of Done спецификации.
